@@ -90,9 +90,14 @@ stage_install(){
   local tmp; tmp="$(mktemp -d)"
   COPYFILE_DISABLE=1 tar -C "$HERE/.." --exclude '._*' --exclude '__pycache__' -czf "$tmp/dc.tgz" diamondclaw agent-vm
   vscp "$tmp/dc.tgz" "$VM:$R/dc.tgz" >/dev/null; rm -rf "$tmp"
-  vssh "cd $R && tar -xzf dc.tgz -C examples --strip-components=0 && rm dc.tgz && . $R/mcp-token.env && \
+  # The installer takes https:// or loopback http:// only; the cluster Service is plain http on its
+  # cluster IP, so keep a loopback port-forward alive on the VM and install against 127.0.0.1.
+  vssh "systemctl is-active -q ssdb-mcp-forward 2>/dev/null || sudo systemd-run --unit ssdb-mcp-forward \
+    --property Restart=always --setenv KUBECONFIG=/etc/rancher/k3s/k3s.yaml \
+    kubectl -n secretskydb port-forward --address 127.0.0.1 svc/secretskydb 55440:55440"
+  vssh "cd $R && tar -xzf dc.tgz -C examples --strip-components=0 && rm dc.tgz && . ./mcp-token.env && \
     SSDB_MCP_TOKEN=\$SSDB_MCP_TOKEN bash examples/diamondclaw/diamondclaw-install.sh --customer us-gov --agent hermes \
-    --model $INSTALL_MODEL --serving ollama --connect mcp --mcp-url \$MCP_URL --agent-id hermes-1 --yes"
+    --model $INSTALL_MODEL --serving ollama --connect mcp --mcp-url http://127.0.0.1:55440/mcp --agent-id hermes-1 --yes"
 }
 
 stage_bench(){
