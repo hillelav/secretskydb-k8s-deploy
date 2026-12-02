@@ -129,7 +129,7 @@ pre{margin:0;background:var(--code-bg);color:var(--code-ink);border-radius:8px;p
           <button class="btn primary" id="btnCopy" type="button">Copy command</button>
           <span class="voicenote" id="copyNote"></span>
         </div>
-        <p class="fine">Run it with diamondclaw-install.sh on the target machine. The script reads these flags and implements one combination so far; see the checks below.</p>
+        <p class="fine">Run this on the target machine: the first line downloads diamondclaw-install.sh, the second runs it. The script reads these flags and implements one combination so far; see the checks below.</p>
       </div>
       <div class="card">
         <h2>Check before installing</h2>
@@ -286,12 +286,12 @@ function renderResult(){
 
   const safeAddr = /^[A-Za-z0-9_.\-\[\]:]+$/.test(state.ssdb) ? state.ssdb : '127.0.0.1:55432';
   const remote = /^https:\/\/[A-Za-z0-9_.\-:\/]+$/.test(state.mcpUrl) ? state.mcpUrl : '';
-  const lines = [(remote ? 'SSDB_MCP_TOKEN=your-agent-token' : 'SSDB_PASSWORD=your-password')+' ./diamondclaw-install.sh','  --customer '+state.customer,'  --agent '+state.agent,'  --model '+state.model,'  --serving '+serving().toLowerCase(),'  --connect '+state.connect];
+  const lines = [(remote ? 'SSDB_MCP_TOKEN=your-agent-token' : 'SSDB_PASSWORD=your-password')+' bash diamondclaw-install.sh','  --customer '+state.customer,'  --agent '+state.agent,'  --model '+state.model,'  --serving '+serving().toLowerCase(),'  --connect '+state.connect];
   if(remote) lines.push('  --mcp-url '+remote); else { lines.push('  --ssdb '+safeAddr); lines.push('  --db postgres --user agent_reader'); }
   lines.push('  --agent-id '+(state.agent)+'-1 --yes');
   if(state.guardrails) lines.push('  --guardrails nemo');
   if(state.airgap) lines.push('  --air-gapped --bundle ./diamondclaw-bundle.tar');
-  $('cmd').textContent = lines.join(' \\\n');
+  $('cmd').textContent = 'curl -fsSLO https://raw.githubusercontent.com/hillelav/secretskydb-k8s-deploy/main/examples/diamondclaw/diamondclaw-install.sh\n' + lines.join(' \\\n');
 
   const notes = [];
   if(state.customer==='us-gov') notes.push(['good','Only American and European models are selectable. This reflects published rules as of November 2026 and is not legal advice.']);
