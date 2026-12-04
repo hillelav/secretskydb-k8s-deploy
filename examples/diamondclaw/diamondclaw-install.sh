@@ -227,6 +227,8 @@ ok "Model ready as $LOCAL_MODEL"
 step "5 of 6  Hermes Agent"
 export PATH="$HOME/.local/bin:$PATH"
 if have hermes; then ok "Hermes Agent is installed."
+elif [ "$DRY" -eq 1 ]; then
+  say "  (dry run) would run the official Hermes Agent installer and register the model + MCP server"
 else
   confirm_installer "Hermes Agent" "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --non-interactive --skip-browser --skip-computer-use"
   fetch_and_run "https://hermes-agent.nousresearch.com/install.sh" bash --non-interactive --skip-browser --skip-computer-use || die "Hermes Agent installation failed."
