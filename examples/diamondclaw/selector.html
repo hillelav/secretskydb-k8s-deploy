@@ -185,7 +185,7 @@ const CONNECT = [
   {id:'http',  name:'Our own HTTP API', desc:'For sites that do not allow MCP. Same tools behind a plain web interface.', chips:[['On request',''],['To be built','warn']]}
 ];
 
-const state = {customer:'us-gov', agent:'hermes', hw:'big', model:'gpt-oss-120b', connect:'mcp', airgap:false, guardrails:false, ssdb:'127.0.0.1:55432', mcpUrl:''};
+const state = {customer:'us-gov', agent:'hermes', hw:'big', model:'gpt-oss-120b', connect:'mcp', airgap:false, guardrails:false, demo:false, ssdb:'127.0.0.1:55432', mcpUrl:''};
 
 /* ---------------- narration text: cap = shown, say = spoken ---------------- */
 const TOUR = [
@@ -267,6 +267,7 @@ function render(){
     '<div class="switches">'
     + '<label class="switch" for="swAirgap"><input type="checkbox" id="swAirgap"'+(state.airgap?' checked':'')+'><span><strong>Air-gapped site</strong><small>Install from an offline bundle. Nothing is downloaded during installation.</small></span></label>'
     + '<label class="switch" for="swGuard"><input type="checkbox" id="swGuard"'+(state.guardrails?' checked':'')+'><span><strong>Guardrails for public channels</strong><small>Screens incoming and outgoing messages. Not needed for internal use only.</small></span></label>'
+    + '<label class="switch" for="swDemo"><input type="checkbox" id="swDemo"'+(state.demo?' checked':'')+'><span><strong>Install the demo app</strong><small>A small local web GUI: chat with the agent, live tool-call trace, audit trail. Served only on 127.0.0.1:8077 — ideal for a first look and customer demos.</small></span></label>'
     + '<div class="field"><label for="inSsdb"><strong>SecretSkyDB proxy address</strong></label><input type="text" id="inSsdb" value="'+esc(state.ssdb)+'" spellcheck="false" autocomplete="off"></div>'
     + '<div class="field"><label for="inMcp"><strong>Cluster MCP endpoint</strong> (optional; leave empty to run the server on this machine)</label><input type="text" id="inMcp" value="'+esc(state.mcpUrl)+'" placeholder="https://ssdb.example.com:55440/mcp" spellcheck="false" autocomplete="off" style="width:320px"></div>'
     + '</div>');
@@ -281,7 +282,7 @@ function renderResult(){
   const ag = byId(AGENTS,state.agent), m = byId(MODELS,state.model), hw = byId(HARDWARE,state.hw), c = byId(CONNECT,state.connect), cu = byId(CUSTOMERS,state.customer);
   const rows = [['Customer',cu.name],['Agent',ag.name],['Sandbox',ag.sandbox],['Hardware',hw.name],['Model',m.name+' ('+m.maker+')'],
     ['Model serving',serving()+(state.hw==='cluster'?' (fleet)':' (one machine)')],['Connection',c.name],['Guardrails',state.guardrails?'NeMo Guardrails':'None (internal use)'],
-    ['Network',state.airgap?'Air-gapped, offline bundle':'Downloads from publishers'],['SecretSkyDB',state.ssdb||'not set']];
+    ['Network',state.airgap?'Air-gapped, offline bundle':'Downloads from publishers'],['Demo app',state.demo?'Yes (127.0.0.1:8077)':'No'],['SecretSkyDB',state.ssdb||'not set']];
   $('summary').innerHTML = rows.map(r => '<dt>'+esc(r[0])+'</dt><dd>'+esc(r[1])+'</dd>').join('');
 
   const safeAddr = /^[A-Za-z0-9_.\-\[\]:]+$/.test(state.ssdb) ? state.ssdb : '127.0.0.1:55432';
@@ -289,6 +290,7 @@ function renderResult(){
   const lines = [(remote ? 'SSDB_MCP_TOKEN=your-agent-token' : 'SSDB_PASSWORD=your-password')+' ./diamondclaw-install.sh','  --customer '+state.customer,'  --agent '+state.agent,'  --model '+state.model,'  --serving '+serving().toLowerCase(),'  --connect '+state.connect];
   if(remote) lines.push('  --mcp-url '+remote); else { lines.push('  --ssdb '+safeAddr); lines.push('  --db postgres --user agent_reader'); }
   lines.push('  --agent-id '+(state.agent)+'-1 --yes');
+  if(state.demo) lines.push('  --with-demo');
   if(state.guardrails) lines.push('  --guardrails nemo');
   if(state.airgap) lines.push('  --air-gapped --bundle ./diamondclaw-bundle.tar');
   $('cmd').textContent = lines.join(' \\\n');
@@ -306,6 +308,7 @@ function renderResult(){
   if(state.connect==='mcp' && remote) notes.push(['good','The cluster runs the MCP server (chart mcp.enabled). This machine gets only the agent and the model; the token names the proxy user and is what the audit trail records.']);
   if(state.mcpUrl && !remote) notes.push(['bad','The MCP endpoint must be an https:// URL; the command ignores it.']);
   else notes.push(['warn','The '+c.name+' connection is not built yet.']);
+  if(state.demo) notes.push(['','The demo app runs only on 127.0.0.1 and seeds small sample tables (customers, claims, handbook_chunk) into the connected SecretSkyDB on first start; run it with --no-seed to leave the database untouched. Start: ~/.diamondclaw/run-demo.sh']);
   if(state.airgap) notes.push(['','Air-gapped: prepare the offline bundle on a connected machine first. Model weights are tens of gigabytes; verify checksums before loading.']);
   if(state.hw==='cluster') notes.push(['','A cluster uses vLLM for serving. An eight-GPU H200 server costs roughly USD 320,000 to 420,000.']);
   if(safeAddr !== state.ssdb) notes.push(['bad','The proxy address contains characters that are not allowed. The command uses the default address.']);
@@ -327,6 +330,7 @@ $('steps').addEventListener('click', e => {
 $('steps').addEventListener('change', e => {
   if(e.target.id === 'swAirgap'){ state.airgap = e.target.checked; renderResult(); }
   if(e.target.id === 'swGuard'){ state.guardrails = e.target.checked; renderResult(); }
+  if(e.target.id === 'swDemo'){ state.demo = e.target.checked; renderResult(); }
 });
 $('steps').addEventListener('input', e => {
   if(e.target.id === 'inSsdb'){ state.ssdb = e.target.value.trim(); renderResult(); }

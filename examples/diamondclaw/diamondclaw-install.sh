@@ -22,6 +22,8 @@
 #   --embed-model NAME  the Ollama embedding model `search` uses (default all-minilm)
 #   --dry-run   print every step, change nothing
 #   --yes       do not ask before running the Ollama and Hermes installers
+#   --with-demo   also install the demo app: a local web GUI (agent chat, live
+#               tool-call trace, audit trail) served on http://127.0.0.1:8077
 #
 # It does NOT install SecretSkyDB. The proxy must already be listening.
 # Linux, macOS, or Windows WSL2. Needs curl and Python 3.10+ with the venv module.
@@ -30,7 +32,7 @@ set -uo pipefail
 
 CUSTOMER="us-gov"; AGENT="hermes"; MODEL_ID="gpt-oss-20b"; SERVING="ollama"; CONNECT="mcp"
 SSDB_ADDR="127.0.0.1:55432"; SSDB_DB="postgres"; SSDB_USER="postgres"
-GUARDRAILS=""; AIRGAP=0; DRY=0; YES=0
+GUARDRAILS=""; AIRGAP=0; DRY=0; YES=0; WITH_DEMO=0
 MCP_URL=""; MCP_TOKEN="${SSDB_MCP_TOKEN:-}"; AGENT_ID="${AGENT_ID:-$(id -un 2>/dev/null || echo agent)}"
 AUDIT_USER=""; AUDIT_PASSWORD="${SSDB_AUDIT_PASSWORD:-}"; EMBED_MODEL="all-minilm"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -69,6 +71,7 @@ while [ $# -gt 0 ]; do
     --audit-user) AUDIT_USER="${2:-}"; shift 2 ;;
     --audit-password) AUDIT_PASSWORD="${2:-}"; shift 2 ;;
     --embed-model) EMBED_MODEL="${2:-}"; shift 2 ;;
+    --with-demo) WITH_DEMO=1; shift ;;
     --dry-run) DRY=1; shift ;;
     --yes|-y) YES=1; shift ;;
     -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -264,6 +267,45 @@ else
 fi
 
 # ---------------- 6. checks ----------------
+# ---------------- optional demo app ----------------
+if [ "$WITH_DEMO" -eq 1 ]; then
+step "Demo app (optional)"
+if [ "$DRY" -eq 1 ]; then
+  say "  (dry run) would install webdemo.py + demo.py to $HOME_DIR, ensure the Python environment, and write $HOME_DIR/run-demo.sh"
+else
+  mkdir -p "$HOME_DIR" && chmod 700 "$HOME_DIR"
+  if [ ! -x "$VENV/bin/python" ]; then
+    "$PY" -m venv "$VENV" || die "Could not create the Python environment for the demo app."
+    "$VENV/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1
+    "$VENV/bin/python" -m pip install --quiet "mcp>=1.2,<2" "psycopg[binary]>=3.1" "requests>=2.31" || die "Could not install the demo app's Python packages."
+  fi
+  DEMO_BASE="${SERVER_URL%/*}"
+  for f in webdemo.py demo.py; do
+    if [ -s "$HERE/$f" ]; then cp "$HERE/$f" "$HOME_DIR/$f"
+    else
+      say "  \$ curl -fsSL $DEMO_BASE/$f"
+      curl -fsSL --proto '=https' --tlsv1.2 "$DEMO_BASE/$f" -o "$HOME_DIR/$f" || die "Could not download the demo app ($f)."
+    fi
+  done
+  {
+    echo '#!/usr/bin/env bash'
+    echo '# DiamondClaw demo app: a local web GUI (agent chat, live tool-call trace,'
+    echo '# audit trail) on http://127.0.0.1:8077. The first run seeds small demo'
+    echo '# tables (customers, claims, handbook_chunk) into the connected SecretSkyDB;'
+    echo '# pass --no-seed to keep the database untouched.'
+    if [ "$REMOTE_MCP" -eq 1 ]; then
+      printf 'exec "%s" "%s" --mcp-url "%s" --mcp-token "%s" --model "%s" "$@"\n' \
+        "$VENV/bin/python" "$HOME_DIR/webdemo.py" "$MCP_URL" "$MCP_TOKEN" "$LOCAL_MODEL"
+    else
+      printf 'SSDB_ENV_FILE="%s" exec "%s" "%s" --model "%s" "$@"\n' \
+        "$ENVFILE" "$VENV/bin/python" "$HOME_DIR/webdemo.py" "$LOCAL_MODEL"
+    fi
+  } > "$HOME_DIR/run-demo.sh"
+  chmod 700 "$HOME_DIR/run-demo.sh"
+  ok "Demo app ready: $HOME_DIR/run-demo.sh  ->  http://127.0.0.1:8077"
+fi
+fi
+
 step "6 of 6  Checks"
 FAIL=0
 if [ "$DRY" -eq 0 ]; then
@@ -291,6 +333,7 @@ else
   say "Database credentials are stored in $ENVFILE (readable only by you)."
   say "The proxy user's role and table grants decide what the agent may read or change; writes are previewed and confirmed, and recorded first."
 fi
+[ "$WITH_DEMO" -eq 1 ] && say "Demo app: ${B}$HOME_DIR/run-demo.sh${N}  then open  ${B}http://127.0.0.1:8077${N}"
 say "Start the agent:   ${B}hermes${N}"
 say "Then ask, for example:  ${B}Which tables can you see in SecretSkyDB, and what is in the handbook about burst pipes?${N}"
 exit $FAIL
