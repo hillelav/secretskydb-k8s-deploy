@@ -311,6 +311,7 @@ function renderResult(){
   if(state.mcpUrl && !remote) notes.push(['bad','The MCP endpoint must be an https:// URL; the command ignores it.']);
   else notes.push(['warn','The '+c.name+' connection is not built yet.']);
   if(state.demo) notes.push(['','The demo app runs only on 127.0.0.1 and seeds small sample tables (customers, claims, handbook_chunk) into the connected SecretSkyDB on first start; run it with --no-seed to leave the database untouched. Start: ~/.diamondclaw/run-demo.sh']);
+  if(state.demo && remote) notes.push(['','Even with a cluster MCP endpoint, the demo app itself uses direct database access for its sample data, audit panel and Face-ID enrollment: the installer asks for the database password and uses the proxy address below (a kubectl port-forward to the proxy is enough).']);
   if(state.faces) notes.push(['','Face-ID demo: the first run enrolls 32 sample face templates as a secret intvector column (shares only — no photos, no plaintext vectors in the database). Open http://127.0.0.1:8077/faces and click a face: one MCP search call, scored on the shares, names the person.']);
   if(state.airgap) notes.push(['','Air-gapped: prepare the offline bundle on a connected machine first. Model weights are tens of gigabytes; verify checksums before loading.']);
   if(state.hw==='cluster') notes.push(['','A cluster uses vLLM for serving. An eight-GPU H200 server costs roughly USD 320,000 to 420,000.']);

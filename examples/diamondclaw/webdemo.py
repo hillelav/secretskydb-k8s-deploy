@@ -38,6 +38,16 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "agent-vm"))
+
+# agent.py reads only AGENT_ENV (default ~/ssdb-agent/agent.env); the installer
+# stores the credentials in ssdb.env and points SSDB_ENV_FILE at it.
+_envf = os.environ.get("SSDB_ENV_FILE", "")
+if _envf and Path(_envf).expanduser().exists():
+    for _line in Path(_envf).expanduser().read_text().splitlines():
+        if "=" in _line and not _line.lstrip().startswith("#"):
+            _k, _, _v = _line.partition("=")
+            os.environ.setdefault(_k.strip(), _v.strip())
+
 import agent as A                                   # noqa: E402  (agent.env, db, seed)
 import bench as B                                   # noqa: E402  (MCP client, ollama_chat, DOMAIN)
 
@@ -533,7 +543,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/fish":
             return self._send(fish())
         if self.path == "/seed":
-            A.seed()
+            try:
+                A.seed()
+            except Exception as e:                     # noqa: BLE001
+                return self._send({"error": ("seeding failed: " + str(e))[:200]}, code=500)
             return self._send({"ok": True})
         self._send({"error": "not found"}, code=404)
 
@@ -557,7 +570,11 @@ def main() -> int:
                                   model=args.model, max_rounds=10, verbose=False)
     if not args.no_seed:
         print("[webdemo] loading the sample data…", flush=True)
-        A.seed()
+        try:
+            A.seed()
+        except Exception as e:                         # noqa: BLE001
+            print(f"[webdemo] seeding skipped — no database access ({e}); "
+                  "agent chat still works over MCP", flush=True)
 
     STATE.loop = asyncio.new_event_loop()
     threading.Thread(target=STATE.loop.run_forever, daemon=True).start()
