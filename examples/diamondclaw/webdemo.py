@@ -43,6 +43,93 @@ import bench as B                                   # noqa: E402  (MCP client, o
 
 STATE = SimpleNamespace(mcp=None, loop=None, bargs=None, model="", lock=threading.Lock())
 
+# ------------------------------------------------- optional faces demo data
+# FACES_DIR holds faces_embed.jsonl (from the Face ID demo's embedder) and
+# img/<person>__{probe,enroll}.jpg. Present -> GET /faces serves the page and
+# each click is ONE MCP search call with the probe's precomputed embedding;
+# absent -> /faces explains how to get it. The database stores only secret
+# shares of the enrolled templates; the probe photos are never stored.
+FACES_DIR = Path(os.environ.get("FACES_DIR", str(Path.home() / "faces")))
+FACES = SimpleNamespace(probes={}, order=[], mcp=None)
+
+
+def load_faces() -> int:
+    f = FACES_DIR / "faces_embed.jsonl"
+    if not f.exists():
+        return 0
+    for line in f.open():
+        r = json.loads(line)
+        if r.get("role") == "probe":
+            FACES.probes[r["person"]] = r["vec"]
+    FACES.order = sorted(FACES.probes)
+    return len(FACES.order)
+
+
+def enroll_faces_if_needed() -> None:
+    """One-time enrollment of the sample faces (role=enroll rows) as a secret
+    intvector column. The CREATE and the 'SSDB: secret' COMMENT must go in ONE
+    batched statement: the proxy derives the column policy at CREATE time."""
+    rows = [json.loads(l) for l in (FACES_DIR / "faces_embed.jsonl").open()]
+    enroll = [r for r in rows if r.get("role") == "enroll"]
+    if not enroll:
+        return
+    try:
+        conn = A.db("admin")
+    except Exception as e:                             # noqa: BLE001
+        print(f"[webdemo] faces: no admin db connection ({e}); skipping enrollment", flush=True)
+        return
+    try:
+        with conn.cursor() as cur:
+            try:
+                cur.execute('SELECT count(*) FROM "faces"')
+                if cur.fetchone()[0] >= len(enroll):
+                    print(f"[webdemo] faces: already enrolled", flush=True)
+                    return
+            except Exception:                          # noqa: BLE001  (table missing)
+                pass
+            dim = len(enroll[0]["vec"])
+            cur.execute(f'CREATE TABLE IF NOT EXISTS "faces" '
+                        f'("_id" UUID PRIMARY KEY DEFAULT gen_random_uuid(), '
+                        f'"person" TEXT, "photo" TEXT, "emb" intvector({dim}));'
+                        f' COMMENT ON COLUMN "faces"."emb" IS \'SSDB: secret\';')
+            for r in enroll:
+                lit = "[" + ",".join(str(int(x)) for x in r["vec"]) + "]"
+                cur.execute('INSERT INTO "faces" ("person","photo","emb") '
+                            'VALUES (%s,%s,%s::intvector);', (r["person"], r["photo"], lit))
+            for u in ("agent_reader", "agent_writer"):
+                try:
+                    cur.execute(f'GRANT SELECT ON "faces" TO {u}')
+                except Exception:                      # noqa: BLE001
+                    pass
+            print(f"[webdemo] faces: enrolled {len(enroll)} people", flush=True)
+    except Exception as e:                             # noqa: BLE001
+        print(f"[webdemo] faces enrollment failed: {e}", flush=True)
+    finally:
+        conn.close()
+
+
+async def face_match(person: str) -> dict:
+    vec = FACES.probes.get(person)
+    if vec is None:
+        return {"error": "unknown probe"}
+    mcp = FACES.mcp or STATE.mcp
+    t0 = time.time()
+    out = await mcp.call("search", {"table": "faces", "text": "", "k": 1,
+                                    "embedding": vec, "select": ["person", "photo"]})
+    ms = round((time.time() - t0) * 1000)
+    try:
+        d = json.loads(out)
+    except Exception:                                  # noqa: BLE001
+        d = {}
+    hit = (d.get("hits") or [None])[0] if isinstance(d, dict) else None
+    if not hit:
+        return {"error": (out or "no hit")[:200], "ms": ms}
+    return {"person": hit["row"].get("person", "?"),
+            "sim": round(float(hit.get("similarity", 0.0)), 4), "ms": ms,
+            "call": f'search(table="faces", k=1, embedding=[{len(vec)} ints], '
+                    f'select=["person","photo"])',
+            "result": out[:300]}
+
 
 # ---------------------------------------------------------------- agent loop
 async def ask(question: str) -> dict:
@@ -199,7 +286,8 @@ footer{color:var(--mut);font-size:12.5px;text-align:center;padding-bottom:4px}
 .spin{color:var(--mut);font-style:italic}
 </style></head><body><div class="wrap">
 <header><h1><b>DiamondClaw</b> — an AI agent on SecretSkyDB</h1>
-<span class="sub" id="status">model: … · all on this machine · nothing leaves it</span></header>
+<span class="sub"><a href="/faces" style="color:var(--acc);text-decoration:none">Face ID demo &rarr;</a>
+&nbsp;·&nbsp; <span id="dashlink"></span><span id="status">model: … · all on this machine · nothing leaves it</span></span></header>
 <div class="grid">
   <div class="card"><h2>Ask the agent</h2>
     <div id="chat"></div>
@@ -260,8 +348,108 @@ $('fishout').innerHTML='$ '+esc(d.sql)+'\\n'+(d.refused?'<span class="no">'+esc(
 :'<span class="no">NOT refused: '+esc(d.rows)+'</span>');};
 
 fetch('/info').then(r=>r.json()).then(d=>{$('status').textContent=
-'model: '+d.model+' (local) · MCP: '+d.mcp+' · all on this machine';});
+'model: '+d.model+' (local) · MCP: '+d.mcp+' · all on this machine';
+if(d.dash){const a=document.createElement('a');a.href=d.dash;a.target='_blank';
+a.style.cssText='color:var(--acc);text-decoration:none';a.textContent='SSDB dashboard →';
+$('dashlink').appendChild(a);$('dashlink').append(' · ');}});
 refreshAudit();
+</script></body></html>"""
+
+FACES_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DiamondClaw — Face ID on shares</title>
+<style>
+:root{--bg:#0f181f;--panel:#17232c;--ink:#e7eef2;--mut:#9db0bd;--line:#2c3c48;
+--acc:#4fc1c0;--good:#6fd08c;--bad:#ff8a80;--mono:Menlo,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
+font:15px/1.45 "Segoe UI",Helvetica,Arial,sans-serif}
+.wrap{max-width:1200px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:12px;height:100vh}
+header{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px}
+h1{font-size:21px;margin:0}h1 b{color:var(--acc)}
+.sub{color:var(--mut);font-size:13px}a{color:var(--acc);text-decoration:none}
+.grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:12px;flex:1;min-height:0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+display:flex;flex-direction:column;min-height:0}
+.card h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);
+margin:0;padding:10px 12px;border-bottom:1px solid var(--line)}
+#faces{flex:1;overflow-y:auto;padding:12px;display:grid;
+grid-template-columns:repeat(auto-fill,minmax(86px,1fr));gap:10px}
+#faces img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;cursor:pointer;
+border:2px solid var(--line);transition:transform .08s}
+#faces img:hover{transform:scale(1.06);border-color:var(--acc)}
+#faces img.sel{border-color:var(--good)}
+#panel{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px;align-items:center}
+.duo{display:flex;gap:18px;align-items:flex-end;justify-content:center;flex-wrap:wrap}
+.shot{display:flex;flex-direction:column;align-items:center;gap:6px}
+.shot img{width:170px;height:170px;object-fit:cover;border-radius:12px;border:2px solid var(--line)}
+.shot .lab{font-size:12px;color:var(--mut)}
+.arrow{font-size:28px;color:var(--acc);align-self:center}
+#verdict{font-size:19px;font-weight:600;text-align:center}
+#verdict .sim{color:var(--good)}
+#callbox{font-family:var(--mono);font-size:11.5px;color:var(--mut);white-space:pre-wrap;
+word-break:break-all;border-left:3px solid var(--acc);padding-left:8px;max-width:95%}
+.note{color:var(--mut);font-size:12.5px;text-align:center;max-width:620px}
+.spin{color:var(--mut);font-style:italic}
+footer{color:var(--mut);font-size:12.5px;text-align:center;padding-bottom:4px}
+</style></head><body><div class="wrap">
+<header><h1><b>DiamondClaw</b> — Face ID on a database that cannot see faces</h1>
+<span class="sub"><span id="dashlink"></span><a href="/">&larr; back to the agent chat</a></span></header>
+<div class="grid">
+  <div class="card"><h2>Pick a face — the database will name it</h2>
+    <div id="faces"></div>
+  </div>
+  <div class="card"><h2>The match — computed on the shares</h2>
+    <div id="panel"><div class="note" style="margin-top:30px">These photos were never stored.
+The database holds only cryptographic shares of each enrolled person's 128-number face template
+— no photos, no names next to anything recognizable, no key to steal.<br><br>
+Click a face on the left: one MCP <b>search</b> call sends its embedding, the comparison against
+every enrolled face runs on the share stores, and the database answers with the name.</div></div>
+  </div>
+</div>
+<footer>Each probe is a <i>different photograph</i> than the one enrolled · one MCP search tool call per click · scoring runs on the Shamir shares</footer>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const nice=p=>p.replace(/_/g,' ');
+let busy=false;
+fetch('/info').then(r=>r.json()).then(d=>{if(d.dash){const a=document.createElement('a');
+a.href=d.dash;a.target='_blank';a.textContent='SSDB dashboard →';
+$('dashlink').appendChild(a);$('dashlink').append(' · ');}});
+fetch('/faces/list').then(r=>r.json()).then(d=>{
+  $('faces').innerHTML=d.people.map(p=>'<img src="/faces/img/'+encodeURIComponent(p)
+  +'__probe.jpg" data-p="'+esc(p)+'" title="?" alt="probe face">').join('');
+  document.querySelectorAll('#faces img').forEach(im=>im.onclick=()=>match(im));});
+async function match(im){if(busy)return;busy=true;
+document.querySelectorAll('#faces img').forEach(i=>i.classList.remove('sel'));
+im.classList.add('sel');
+const p=im.dataset.p;
+$('panel').innerHTML='<div class="duo"><div class="shot"><img src="'+im.src+'">'
++'<span class="lab">the probe — never stored</span></div>'
++'<div class="arrow">&rarr;</div>'
++'<div class="shot"><div class="spin" style="width:170px;height:170px;display:flex;'
++'align-items:center;justify-content:center;border:2px dashed var(--line);border-radius:12px">'
++'matching on the shares…</div><span class="lab">&nbsp;</span></div></div>';
+try{
+  const r=await fetch('/faces/match',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({person:p})});
+  const d=await r.json();
+  if(d.error){$('panel').innerHTML='<div class="note" style="color:var(--bad)">'+esc(d.error)+'</div>';}
+  else{
+    $('panel').innerHTML='<div class="duo">'
+    +'<div class="shot"><img src="'+im.src+'"><span class="lab">the probe — never stored</span></div>'
+    +'<div class="arrow">&rarr;</div>'
+    +'<div class="shot"><img src="/faces/img/'+encodeURIComponent(d.person)+'__enroll.jpg">'
+    +'<span class="lab">the enrolled photo (a different picture)</span></div></div>'
+    +'<div id="verdict">'+esc(nice(d.person))+' &middot; <span class="sim">'
+    +(d.sim*100).toFixed(1)+'% match</span> &middot; '+d.ms+' ms</div>'
+    +'<div id="callbox">&rarr; '+esc(d.call)+'\\n&larr; '+esc(d.result)+'</div>'
+    +'<div class="note">The right answer came back, yet no face, template or photo exists anywhere '
+    +'in the database — only shares. Steal every disk and you learn nothing.</div>';
+  }
+}catch(e){$('panel').innerHTML='<div class="note" style="color:var(--bad)">'+esc(e)+'</div>';}
+busy=false;}
 </script></body></html>"""
 
 
@@ -282,6 +470,23 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/":
             self._send(PAGE.encode(), "text/html; charset=utf-8")
+        elif self.path == "/faces":
+            if FACES.order:
+                self._send(FACES_PAGE.encode(), "text/html; charset=utf-8")
+            else:
+                self._send(b"<h3>faces demo data not installed</h3><p>put faces_embed.jsonl "
+                           b"and img/ under FACES_DIR (default ~/faces)</p>",
+                           "text/html; charset=utf-8", 404)
+        elif self.path == "/faces/list":
+            self._send({"people": FACES.order})
+        elif self.path.startswith("/faces/img/"):
+            from urllib.parse import unquote
+            name = os.path.basename(unquote(self.path[len("/faces/img/"):]))
+            p = FACES_DIR / "img" / name
+            if p.is_file() and p.suffix == ".jpg":
+                self._send(p.read_bytes(), "image/jpeg")
+            else:
+                self._send({"error": "not found"}, code=404)
         elif self.path == "/audit":
             try:
                 self._send(audit_rows())
@@ -290,7 +495,8 @@ class Handler(BaseHTTPRequestHandler):
                              "outcome": str(e)[:80]}])
         elif self.path == "/info":
             self._send({"model": STATE.model,
-                        "mcp": STATE.bargs.mcp_url or "local stdio"})
+                        "mcp": STATE.bargs.mcp_url or "local stdio",
+                        "dash": getattr(STATE, "dash", "")})
         else:
             self._send({"error": "not found"}, code=404)
 
@@ -316,6 +522,14 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:                 # noqa: BLE001
                     return self._send({"answer": f"error: {e}", "trace": [],
                                        "calls": 0, "secs": 0})
+        if self.path == "/faces/match":
+            person = (body.get("person") or "")[:80]
+            with STATE.lock:                           # shares the one-at-a-time lock
+                fut = asyncio.run_coroutine_threadsafe(face_match(person), STATE.loop)
+                try:
+                    return self._send(fut.result(timeout=30))
+                except Exception as e:                 # noqa: BLE001
+                    return self._send({"error": str(e)[:200]})
         if self.path == "/fish":
             return self._send(fish())
         if self.path == "/seed":
@@ -331,9 +545,12 @@ def main() -> int:
     ap.add_argument("--model", default=os.environ.get("MODEL", "qwen2.5:14b"))
     ap.add_argument("--port", type=int, default=8077)
     ap.add_argument("--no-seed", action="store_true")
+    ap.add_argument("--dash-url", default=os.environ.get("DASH_URL", ""),
+                    help="if set, the pages link to the SSDB dashboard at this URL")
     args = ap.parse_args()
 
     STATE.model = args.model
+    STATE.dash = args.dash_url
     STATE.bargs = SimpleNamespace(mcp_url=args.mcp_url, mcp_token=args.mcp_token,
                                   server=str(HERE / "ssdb_mcp_server.py"),
                                   agent_id="webdemo", ollama=A.OLLAMA,
@@ -345,12 +562,24 @@ def main() -> int:
     STATE.loop = asyncio.new_event_loop()
     threading.Thread(target=STATE.loop.run_forever, daemon=True).start()
 
+    nfaces = load_faces()
+    if nfaces and not args.no_seed:
+        enroll_faces_if_needed()
+
     async def connect():
         STATE.mcp = await B.MCP(STATE.bargs).__aenter__()
+        if nfaces:
+            # faces matching sends a precomputed embedding through the search
+            # tool; use a local stdio session so the wrapper that declares the
+            # embedding parameter is the one next to this file.
+            fb = SimpleNamespace(**vars(STATE.bargs))
+            fb.mcp_url, fb.mcp_token, fb.agent_id = "", "", "faces"
+            FACES.mcp = await B.MCP(fb).__aenter__()
         return len(STATE.mcp.tools)
 
     ntools = asyncio.run_coroutine_threadsafe(connect(), STATE.loop).result(timeout=60)
-    print(f"[webdemo] MCP connected ({ntools} tools); model {args.model}", flush=True)
+    print(f"[webdemo] MCP connected ({ntools} tools); model {args.model}"
+          + (f"; faces demo: {nfaces} probes" if nfaces else ""), flush=True)
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"[webdemo] ready on http://127.0.0.1:{args.port}  "
           f"(tunnel: ssh -N -L {args.port}:localhost:{args.port} <vm>)", flush=True)

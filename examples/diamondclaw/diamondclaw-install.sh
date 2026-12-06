@@ -24,6 +24,8 @@
 #   --yes       do not ask before running the Ollama and Hermes installers
 #   --with-demo   also install the demo app: a local web GUI (agent chat, live
 #               tool-call trace, audit trail) served on http://127.0.0.1:8077
+#   --with-faces  demo app + the Face-ID demo: 32 sample faces matched through
+#               the MCP search tool, scored on the share stores (implies --with-demo)
 #
 # It does NOT install SecretSkyDB. The proxy must already be listening.
 # Linux, macOS, or Windows WSL2. Needs curl and Python 3.10+ with the venv module.
@@ -32,7 +34,7 @@ set -uo pipefail
 
 CUSTOMER="us-gov"; AGENT="hermes"; MODEL_ID="gpt-oss-20b"; SERVING="ollama"; CONNECT="mcp"
 SSDB_ADDR="127.0.0.1:55432"; SSDB_DB="postgres"; SSDB_USER="postgres"
-GUARDRAILS=""; AIRGAP=0; DRY=0; YES=0; WITH_DEMO=0
+GUARDRAILS=""; AIRGAP=0; DRY=0; YES=0; WITH_DEMO=0; WITH_FACES=0
 MCP_URL=""; MCP_TOKEN="${SSDB_MCP_TOKEN:-}"; AGENT_ID="${AGENT_ID:-$(id -un 2>/dev/null || echo agent)}"
 AUDIT_USER=""; AUDIT_PASSWORD="${SSDB_AUDIT_PASSWORD:-}"; EMBED_MODEL="all-minilm"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -72,6 +74,7 @@ while [ $# -gt 0 ]; do
     --audit-password) AUDIT_PASSWORD="${2:-}"; shift 2 ;;
     --embed-model) EMBED_MODEL="${2:-}"; shift 2 ;;
     --with-demo) WITH_DEMO=1; shift ;;
+    --with-faces) WITH_FACES=1; WITH_DEMO=1; shift ;;
     --dry-run) DRY=1; shift ;;
     --yes|-y) YES=1; shift ;;
     -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -172,7 +175,7 @@ if [ "$DRY" -eq 0 ]; then
   mkdir -p "$HOME_DIR" && chmod 700 "$HOME_DIR" || die "Cannot create $HOME_DIR"
   [ -x "$VENV/bin/python" ] || "$PY" -m venv "$VENV" || die "Could not create the Python environment."
   "$VENV/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1
-  "$VENV/bin/python" -m pip install --quiet "mcp>=1.2,<2" "psycopg[binary]>=3.1" "requests>=2.31" "pyyaml>=6" || die "Could not install the MCP server's Python packages."
+  "$VENV/bin/python" -m pip install --quiet "mcp>=1.2,<2" "psycopg[binary]>=3.1" "psycopg2-binary>=2.9" "requests>=2.31" "pyyaml>=6" || die "Could not install the MCP server's Python packages."
   umask 077
   {
     printf 'SSDB_HOST=%s\nSSDB_PORT=%s\nSSDB_DB=%s\nSSDB_USER=%s\n' "$SSDB_HOST" "$SSDB_PORT" "$SSDB_DB" "$SSDB_USER"
@@ -273,34 +276,51 @@ fi
 if [ "$WITH_DEMO" -eq 1 ]; then
 step "Demo app (optional)"
 if [ "$DRY" -eq 1 ]; then
-  say "  (dry run) would install webdemo.py + demo.py to $HOME_DIR, ensure the Python environment, and write $HOME_DIR/run-demo.sh"
+  say "  (dry run) would install the demo app (webdemo.py, demo.py, bench.py, agent.py, handbook.md) to $HOME_DIR, ensure the Python environment, and write $HOME_DIR/run-demo.sh"
+  [ "$WITH_FACES" -eq 1 ] && say "  (dry run) would download the Face-ID demo pack (32 sample faces, ~1.2 MB) to $HOME_DIR/faces"
 else
   mkdir -p "$HOME_DIR" && chmod 700 "$HOME_DIR"
   if [ ! -x "$VENV/bin/python" ]; then
     "$PY" -m venv "$VENV" || die "Could not create the Python environment for the demo app."
     "$VENV/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1
-    "$VENV/bin/python" -m pip install --quiet "mcp>=1.2,<2" "psycopg[binary]>=3.1" "requests>=2.31" || die "Could not install the demo app's Python packages."
+    "$VENV/bin/python" -m pip install --quiet "mcp>=1.2,<2" "psycopg[binary]>=3.1" "psycopg2-binary>=2.9" "requests>=2.31" || die "Could not install the demo app's Python packages."
   fi
   DEMO_BASE="${SERVER_URL%/*}"
-  for f in webdemo.py demo.py; do
+  AGENT_BASE="${DEMO_BASE%/*}/agent-vm"
+  for f in webdemo.py demo.py bench.py; do
     if [ -s "$HERE/$f" ]; then cp "$HERE/$f" "$HOME_DIR/$f"
     else
       say "  \$ curl -fsSL $DEMO_BASE/$f"
       curl -fsSL --proto '=https' --tlsv1.2 "$DEMO_BASE/$f" -o "$HOME_DIR/$f" || die "Could not download the demo app ($f)."
     fi
   done
+  for f in agent.py handbook.md; do
+    if [ -s "$HERE/../agent-vm/$f" ]; then cp "$HERE/../agent-vm/$f" "$HOME_DIR/$f"
+    else
+      say "  \$ curl -fsSL $AGENT_BASE/$f"
+      curl -fsSL --proto '=https' --tlsv1.2 "$AGENT_BASE/$f" -o "$HOME_DIR/$f" || die "Could not download the demo app ($f)."
+    fi
+  done
+  if [ "$WITH_FACES" -eq 1 ]; then
+    FACES_URL="https://storage.googleapis.com/secretskydb-downloads/diamond/faces-pack.tar.gz"
+    say "  \$ curl -fsSL $FACES_URL  ->  $HOME_DIR/faces/"
+    mkdir -p "$HOME_DIR/faces"
+    curl -fsSL --proto '=https' --tlsv1.2 "$FACES_URL" | tar -xz -C "$HOME_DIR/faces" || die "Could not download the Face-ID demo pack."
+  fi
   {
     echo '#!/usr/bin/env bash'
     echo '# DiamondClaw demo app: a local web GUI (agent chat, live tool-call trace,'
     echo '# audit trail) on http://127.0.0.1:8077. The first run seeds small demo'
     echo '# tables (customers, claims, handbook_chunk) into the connected SecretSkyDB;'
     echo '# pass --no-seed to keep the database untouched.'
+    FD=""
+    [ "$WITH_FACES" -eq 1 ] && FD="FACES_DIR=\"$HOME_DIR/faces\" "
     if [ "$REMOTE_MCP" -eq 1 ]; then
-      printf 'exec "%s" "%s" --mcp-url "%s" --mcp-token "%s" --model "%s" "$@"\n' \
-        "$VENV/bin/python" "$HOME_DIR/webdemo.py" "$MCP_URL" "$MCP_TOKEN" "$LOCAL_MODEL"
+      printf '%sexec "%s" "%s" --mcp-url "%s" --mcp-token "%s" --model "%s" "$@"\n' \
+        "$FD" "$VENV/bin/python" "$HOME_DIR/webdemo.py" "$MCP_URL" "$MCP_TOKEN" "$LOCAL_MODEL"
     else
-      printf 'SSDB_ENV_FILE="%s" exec "%s" "%s" --model "%s" "$@"\n' \
-        "$ENVFILE" "$VENV/bin/python" "$HOME_DIR/webdemo.py" "$LOCAL_MODEL"
+      printf '%sSSDB_ENV_FILE="%s" exec "%s" "%s" --model "%s" "$@"\n' \
+        "$FD" "$ENVFILE" "$VENV/bin/python" "$HOME_DIR/webdemo.py" "$LOCAL_MODEL"
     fi
   } > "$HOME_DIR/run-demo.sh"
   chmod 700 "$HOME_DIR/run-demo.sh"
@@ -336,6 +356,7 @@ else
   say "The proxy user's role and table grants decide what the agent may read or change; writes are previewed and confirmed, and recorded first."
 fi
 [ "$WITH_DEMO" -eq 1 ] && say "Demo app: ${B}$HOME_DIR/run-demo.sh${N}  then open  ${B}http://127.0.0.1:8077${N}"
+[ "$WITH_FACES" -eq 1 ] && say "Face-ID demo: open ${B}http://127.0.0.1:8077/faces${N} (first run enrolls the sample faces)"
 say "Start the agent:   ${B}hermes${N}"
 say "Then ask, for example:  ${B}Which tables can you see in SecretSkyDB, and what is in the handbook about burst pipes?${N}"
 exit $FAIL
