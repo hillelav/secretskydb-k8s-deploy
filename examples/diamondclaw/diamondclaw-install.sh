@@ -278,12 +278,34 @@ step "Demo app (optional)"
 if [ "$DRY" -eq 1 ]; then
   say "  (dry run) would install the demo app (webdemo.py, demo.py, bench.py, agent.py, handbook.md) to $HOME_DIR, ensure the Python environment, and write $HOME_DIR/run-demo.sh"
   [ "$WITH_FACES" -eq 1 ] && say "  (dry run) would download the Face-ID demo pack (32 sample faces, ~1.2 MB) to $HOME_DIR/faces"
+  [ "$REMOTE_MCP" -eq 1 ] && say "  (dry run) would also ask for the database password and write $ENVFILE: the demo app needs direct database access (sample data, audit panel, Face-ID enrollment) even with a cluster MCP endpoint"
 else
   mkdir -p "$HOME_DIR" && chmod 700 "$HOME_DIR"
   if [ ! -x "$VENV/bin/python" ]; then
     "$PY" -m venv "$VENV" || die "Could not create the Python environment for the demo app."
     "$VENV/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1
     "$VENV/bin/python" -m pip install --quiet "mcp>=1.2,<2" "psycopg[binary]>=3.1" "psycopg2-binary>=2.9" "requests>=2.31" || die "Could not install the demo app's Python packages."
+  fi
+  if [ "$REMOTE_MCP" -eq 1 ] && [ ! -s "$ENVFILE" ]; then
+    say "  The agent chats through the cluster MCP endpoint, but the demo app also needs"
+    say "  direct database access: sample data, the audit panel and Face-ID enrollment"
+    say "  go through the SecretSkyDB proxy at $SSDB_ADDR (a port-forward is fine)."
+    ( exec 3<>"/dev/tcp/$SSDB_HOST/$SSDB_PORT" ) >/dev/null 2>&1 \
+      || warn "Nothing is listening on $SSDB_ADDR right now. The demo app will start, but seeding and the audit panel need the proxy (or its port-forward) running."
+    if [ -z "${SSDB_PASSWORD:-}" ]; then
+      [ -t 0 ] || die "Set SSDB_PASSWORD in the environment for an unattended run with the demo app."
+      printf 'Password for database user %s: ' "$SSDB_USER"
+      stty -echo 2>/dev/null; IFS= read -r SSDB_PASSWORD || SSDB_PASSWORD=""; stty echo 2>/dev/null; say ""
+    fi
+    umask 077
+    {
+      printf 'SSDB_HOST=%s\nSSDB_PORT=%s\nSSDB_DB=%s\nSSDB_USER=%s\n' "$SSDB_HOST" "$SSDB_PORT" "$SSDB_DB" "$SSDB_USER"
+      printf 'SSDB_PASSWORD=%s\n' "$SSDB_PASSWORD"
+      printf 'SSDB_MCP_AGENT_ID=%s\nSSDB_EMBED_URL=%s\nSSDB_EMBED_MODEL=%s\n' "$AGENT_ID" "$OLLAMA_URL" "$EMBED_MODEL"
+      [ -z "$AUDIT_USER" ] || printf 'SSDB_AUDIT_USER=%s\nSSDB_AUDIT_PASSWORD=%s\n' "$AUDIT_USER" "$AUDIT_PASSWORD"
+    } > "$ENVFILE"
+    chmod 600 "$ENVFILE"
+    ok "Database credentials for the demo app at $ENVFILE"
   fi
   DEMO_BASE="${SERVER_URL%/*}"
   AGENT_BASE="${DEMO_BASE%/*}/agent-vm"
@@ -306,6 +328,17 @@ else
     say "  \$ curl -fsSL $FACES_URL  ->  $HOME_DIR/faces/"
     mkdir -p "$HOME_DIR/faces"
     curl -fsSL --proto '=https' --tlsv1.2 "$FACES_URL" | tar -xz -C "$HOME_DIR/faces" || die "Could not download the Face-ID demo pack."
+    # Face matching sends a precomputed embedding, which the in-cluster MCP
+    # image does not accept yet; the demo app runs the bundled server for it.
+    if [ "$REMOTE_MCP" -eq 1 ] && [ ! -s "$SERVER" ]; then
+      if [ -s "$HERE/ssdb_mcp_server.py" ]; then cp "$HERE/ssdb_mcp_server.py" "$SERVER"
+      else
+        say "  \$ curl -fsSL $SERVER_URL"
+        curl -fsSL --proto '=https' --tlsv1.2 "$SERVER_URL" -o "$SERVER" || die "Could not download the MCP server (the Face-ID demo needs it)."
+      fi
+      grep -q "SecretSkyDB MCP server" "$SERVER" || die "$SERVER is not the SecretSkyDB MCP server (download damaged?)"
+      chmod 600 "$SERVER"
+    fi
   fi
   {
     echo '#!/usr/bin/env bash'
@@ -316,8 +349,8 @@ else
     FD=""
     [ "$WITH_FACES" -eq 1 ] && FD="FACES_DIR=\"$HOME_DIR/faces\" "
     if [ "$REMOTE_MCP" -eq 1 ]; then
-      printf '%sexec "%s" "%s" --mcp-url "%s" --mcp-token "%s" --model "%s" "$@"\n' \
-        "$FD" "$VENV/bin/python" "$HOME_DIR/webdemo.py" "$MCP_URL" "$MCP_TOKEN" "$LOCAL_MODEL"
+      printf '%sSSDB_ENV_FILE="%s" exec "%s" "%s" --mcp-url "%s" --mcp-token "%s" --model "%s" "$@"\n' \
+        "$FD" "$ENVFILE" "$VENV/bin/python" "$HOME_DIR/webdemo.py" "$MCP_URL" "$MCP_TOKEN" "$LOCAL_MODEL"
     else
       printf '%sSSDB_ENV_FILE="%s" exec "%s" "%s" --model "%s" "$@"\n' \
         "$FD" "$ENVFILE" "$VENV/bin/python" "$HOME_DIR/webdemo.py" "$LOCAL_MODEL"
