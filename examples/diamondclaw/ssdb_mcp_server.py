@@ -881,8 +881,9 @@ def build_server():
     def search(table: str, text: Annotated[str, Field(description="what to look for, in plain words")],
                k: Annotated[int, Field(description="how many hits, up to 50")] = 4,
                vector_column: Annotated[str, Field(description="the intvector column; optional when the table has one")] = "",
-               select: Annotated[Optional[List[str]], Field(description="columns to return for each hit")] = None) -> str:
-        return call("search", table=table, text=text, k=k, vector_column=vector_column, select=select)
+               select: Annotated[Optional[List[str]], Field(description="columns to return for each hit")] = None,
+               embedding: Annotated[Optional[List[int]], Field(description="a precomputed embedding (scaled integers, e.g. a face vector); text is then ignored")] = None) -> str:
+        return call("search", table=table, text=text, k=k, vector_column=vector_column, select=select, embedding=embedding)
 
     @mcp.tool(name="write", description="Insert a row or update one row, in two steps: the first call (no confirm_token) returns a preview and a confirm_token; the second call with the same arguments and the token performs it. An update must name the primary key in where; expect: {column: value} values the row must currently have (for example the customer's name next to its id), checked before the change.")
     def write(table: str, action: Annotated[str, Field(description="insert or update")],
