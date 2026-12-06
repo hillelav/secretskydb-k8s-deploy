@@ -298,22 +298,16 @@ function renderResult(){
   $('cmd').textContent = 'curl -fsSLO https://raw.githubusercontent.com/hillelav/secretskydb-k8s-deploy/main/examples/diamondclaw/diamondclaw-install.sh\n' + lines.join(' \\\n');
 
   const notes = [];
-  if(state.customer==='us-gov') notes.push(['good','Only American and European models are selectable. This reflects published rules as of November 2026 and is not legal advice.']);
   if(m.us==='avoid') notes.push(['warn','Chinese-origin model. Fine for a demo; do not propose it to a US federal or defence customer.']);
   if(m.licWarn) notes.push(['warn','Read the licence of '+m.name+' before offering it to a customer.']);
   if(!m.tested) notes.push(['warn',m.name+' has not yet been run through our eleven test cases. Test it before promising it.']);
   if(state.agent==='openclaw') notes.push(['warn','OpenClaw alone has weak isolation. For a sensitive site choose NemoClaw.']);
-  if(state.agent==='nemoclaw') notes.push(['','NemoClaw needs Docker on the target machine and is still marked alpha by NVIDIA.']);
+  if(state.agent==='nemoclaw') notes.push(['warn','NemoClaw needs Docker on the target machine and is still marked alpha by NVIDIA.']);
   if(installable()) notes.unshift(['good','This combination installs end to end with diamondclaw-install.sh. Replace your-password, and use a read-only proxy user.']);
   else notes.unshift(['bad','The installer script does not implement this combination yet and will stop with a message. Implemented today: Hermes Agent, a gpt-oss model (or Qwen 2.5 for non-US customers) on Ollama, MCP server, no air gap, no guardrails.']);
-  if(state.connect==='mcp' && !remote) notes.push(['','The MCP server runs on this machine over stdio as the proxy user you name; its role and table grants decide what the agent may read or change. Writes are previewed, confirmed with a token and recorded first. For the audit table add --audit-user / --audit-password.']);
-  if(state.connect==='mcp' && remote) notes.push(['good','The cluster runs the MCP server (chart mcp.enabled). This machine gets only the agent and the model; the token names the proxy user and is what the audit trail records.']);
   if(state.mcpUrl && !remote) notes.push(['bad','The MCP endpoint must be an https:// URL; the command ignores it.']);
-  else notes.push(['warn','The '+c.name+' connection is not built yet.']);
-  if(state.demo) notes.push(['','The demo app runs only on 127.0.0.1 and seeds small sample tables (customers, claims, handbook_chunk) into the connected SecretSkyDB on first start; run it with --no-seed to leave the database untouched. Start: ~/.diamondclaw/run-demo.sh']);
-  if(state.demo && remote) notes.push(['','Even with a cluster MCP endpoint, the demo app itself uses direct database access for its sample data, audit panel and Face-ID enrollment: the installer asks for the database password and uses the proxy address below (a kubectl port-forward to the proxy is enough).']);
-  if(state.faces) notes.push(['','Face-ID demo: the first run enrolls 32 sample face templates as a secret intvector column (shares only — no photos, no plaintext vectors in the database). Open http://127.0.0.1:8077/faces and click a face: one MCP search call, scored on the shares, names the person.']);
-  if(state.airgap) notes.push(['','Air-gapped: prepare the offline bundle on a connected machine first. Model weights are tens of gigabytes; verify checksums before loading.']);
+  if(state.connect!=='mcp') notes.push(['warn','The '+c.name+' connection is not built yet.']);
+  if(state.airgap) notes.push(['warn','Air-gapped: prepare the offline bundle on a connected machine first. Model weights are tens of gigabytes; verify checksums before loading.']);
   if(state.hw==='cluster') notes.push(['','A cluster uses vLLM for serving. An eight-GPU H200 server costs roughly USD 320,000 to 420,000.']);
   if(safeAddr !== state.ssdb) notes.push(['bad','The proxy address contains characters that are not allowed. The command uses the default address.']);
   $('notes').innerHTML = notes.map(n => '<li class="'+n[0]+'">'+esc(n[1])+'</li>').join('');
