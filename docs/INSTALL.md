@@ -103,7 +103,7 @@ Point your app at the proxy Service as a normal PostgreSQL server:
 - **Port:** `55432`
 - **Database:** `ssdb`  **User:** `ssdb`
 - **Password:** the `proxy` key of Secret `secretskydb-alloydb-shares` (AlloyDB shares) or
-  `<release>-shares` (quick start, in-cluster shares: `secretskydb-shares` by default)
+  `<release>-shares` (quick start, in-cluster shares; `<release>` is the App instance name you chose in the Marketplace form — the guides use `secretskydb`, the form pre-fills `secretskydb-1`)
 
 ```sh
 kubectl -n secretskydb get secret secretskydb-alloydb-shares -o jsonpath='{.data.proxy}' | base64 -d
